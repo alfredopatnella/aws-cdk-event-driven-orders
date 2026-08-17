@@ -1,5 +1,7 @@
 # Cost Considerations
 
+🌐 Language: **English** | [Español](es/cost-considerations.md)
+
 This project uses entirely pay-per-use services (API Gateway, Lambda,
 EventBridge, SQS, CloudWatch). There is no idle-cost compute — nothing runs
 when no orders are being submitted. **This document does not quote current

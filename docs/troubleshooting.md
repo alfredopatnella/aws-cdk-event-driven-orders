@@ -1,5 +1,7 @@
 # Troubleshooting
 
+🌐 Language: **English** | [Español](es/troubleshooting.md)
+
 Practical diagnosis steps for the scenarios you're most likely to hit while
 exploring this project. Commands assume you've deployed the stack and have
 its outputs (`npx cdk deploy` prints them; you can also re-fetch with

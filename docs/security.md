@@ -1,5 +1,7 @@
 # Security
 
+🌐 Language: **English** | [Español](es/security.md)
+
 This is a teaching sample, not a hardened production system. This document
 is explicit about what is and isn't implemented so you don't mistake one
 for the other.

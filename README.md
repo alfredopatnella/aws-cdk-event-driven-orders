@@ -1,6 +1,10 @@
 # AWS CDK Event-Driven Orders
 
+🌐 Language: **English** | [Español](README.es.md)
+
 **API Gateway → EventBridge → Multiple Independent Consumers**
+
+This educational project is documented in both English and Spanish.
 
 This project demonstrates how one domain event can trigger multiple
 independent reactions **without the producer knowing who those consumers

@@ -1,5 +1,7 @@
 # Architecture
 
+🌐 Language: **English** | [Español](es/architecture.md)
+
 This document goes deeper than the README. It assumes you've already read
 the README's overview and want to understand *why* the system is shaped
 this way, not just what it deploys.

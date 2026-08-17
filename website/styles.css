@@ -89,6 +89,7 @@ header.site-nav {
 }
 
 .nav-links {
+  flex: 1;
   display: flex;
   gap: 16px;
   overflow-x: auto;
@@ -103,6 +104,40 @@ header.site-nav {
 
 .nav-links a:hover {
   color: var(--accent);
+}
+
+.lang-switch {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+}
+
+.lang-switch a,
+.lang-switch span {
+  padding: 3px 8px;
+  border-radius: 100px;
+  text-decoration: none;
+  color: var(--text-muted);
+  border: 1px solid transparent;
+}
+
+.lang-switch a {
+  border-color: var(--border);
+}
+
+.lang-switch a:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.lang-switch span.current {
+  color: var(--accent-strong);
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  font-weight: 600;
 }
 
 /* ---------- Hero ---------- */
