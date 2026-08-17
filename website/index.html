@@ -1,0 +1,620 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AWS CDK Event-Driven Orders</title>
+  <meta name="description" content="Event-driven architecture with Amazon EventBridge, Lambda, SQS, API Gateway, and AWS CDK — one event, multiple independent consumers." />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+  <header class="site-nav">
+    <div class="nav-inner">
+      <a class="brand" href="#top">aws-cdk-event-driven-orders</a>
+      <nav class="nav-links">
+        <a href="#problem">Problem</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#anatomy">Event anatomy</a>
+        <a href="#filtering">Filtering</a>
+        <a href="#failure">Failure isolation</a>
+        <a href="#compare">Comparisons</a>
+        <a href="#try-it">Try it</a>
+        <a href="#docs">Docs</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="wrap">
+        <p class="tagline">Event-Driven Architecture with Amazon EventBridge</p>
+        <h1>One event. Multiple independent consumers.</h1>
+        <p class="lede">
+          Learn how to build loosely coupled serverless systems using EventBridge
+          custom event buses, routing rules, content-based filtering, retries,
+          dead-letter queues, Lambda, SQS, and AWS CDK — by reading working
+          infrastructure code, not slides.
+        </p>
+
+        <div class="diagram">Order API
+   |
+   v
+EventBridge
+   |
+   +-- Inventory
+   +-- Notification
+   +-- Audit Queue</div>
+
+        <p class="section-intro">
+          This page explains the architecture before you ever open the source.
+          The <a href="https://github.com">README</a> and <code>docs/</code> go deeper;
+          the code in <code>lib/</code> and <code>src/</code> is the ground truth.
+        </p>
+      </div>
+    </section>
+
+    <section id="problem">
+      <div class="wrap">
+        <h2><span class="kicker">01 · The problem</span>Why not just call the other Lambdas directly?</h2>
+        <p class="section-intro">
+          The tempting first design is simple: the Order API calls Inventory,
+          then calls Notification, then writes an audit record — all directly.
+          It works, right up until it doesn't scale as an organization.
+        </p>
+
+        <div class="compare">
+          <div class="panel bad">
+            <h4>Direct invocation</h4>
+            <div class="diagram" style="margin:0 0 10px">Order API
+   |
+   +-- call inventory
+   +-- call notification
+   +-- write audit</div>
+            <ul>
+              <li>Producer must know every consumer</li>
+              <li>Adding a consumer means changing producer code</li>
+              <li>Failures are harder to isolate</li>
+              <li>IAM permissions accumulate on one function</li>
+              <li>Deployment coupling increases over time</li>
+            </ul>
+          </div>
+          <div class="panel good">
+            <h4>Event-driven (this project)</h4>
+            <div class="diagram" style="margin:0 0 10px">Order API
+     |
+     v
+OrderCreated
+     |
+     v
+EventBridge
+   +-- Inventory
+   +-- Notification
+   +-- Audit</div>
+            <ul>
+              <li>Producer only knows the event bus</li>
+              <li>Consumers subscribe themselves via rules</li>
+              <li>One consumer's failure doesn't touch the others</li>
+              <li>Adding a consumer never redeploys the producer</li>
+            </ul>
+          </div>
+        </div>
+
+        <p>
+          The Order API publishes <strong>a fact</strong> — <code>OrderCreated</code> —
+          and independent consumers decide for themselves whether they care.
+          That single sentence is the thesis of this entire project.
+        </p>
+      </div>
+    </section>
+
+    <section id="architecture">
+      <div class="wrap">
+        <h2><span class="kicker">02 · Architecture</span>What actually gets deployed</h2>
+        <p class="section-intro">
+          A client calls the API, the producer publishes one event, and four
+          independent EventBridge rules decide who receives it.
+        </p>
+
+        <div class="stack-col">
+          <div class="node">Client</div>
+          <div class="arrow">↓ POST /orders</div>
+          <div class="node">API Gateway</div>
+          <div class="arrow">↓ invoke</div>
+          <div class="node accent">Order Producer Lambda</div>
+          <div class="arrow">↓ PutEvents(OrderCreated)</div>
+          <div class="node accent">EventBridge Custom Bus</div>
+        </div>
+
+        <div class="fanout">
+          <div class="node">Inventory Lambda</div>
+          <div class="node">Notification Lambda</div>
+          <div class="node">Audit SQS Queue</div>
+          <div class="node">High-Value Orders Queue<br /><small style="font-weight:400">(educational, filtered)</small></div>
+        </div>
+
+        <p>
+          Inventory and Notification each have their own EventBridge target
+          dead-letter queue, since they're the two targets where a Lambda can
+          throw and delivery can genuinely fail:
+        </p>
+
+        <div class="diagram">Inventory Lambda   -- failed delivery --&gt;  Inventory Target DLQ
+Notification Lambda -- failed delivery --&gt;  Notification Target DLQ</div>
+
+        <p class="note">
+          The producer's code never references Inventory, Notification, or
+          either queue. Check <code>src/producer/handler.ts</code> — it imports
+          only the EventBridge client and the shared event types.
+        </p>
+      </div>
+    </section>
+
+    <section id="anatomy">
+      <div class="wrap">
+        <h2><span class="kicker">03 · Anatomy of an event</span>Envelope vs. business detail</h2>
+        <p class="section-intro">
+          Every event on the bus has an EventBridge <em>envelope</em> wrapped
+          around our own <em>business event detail</em>. These are two
+          different concepts and two different version numbers.
+        </p>
+
+        <pre><code>{
+  "version": "0",              <span style="color:var(--text-muted)">// EventBridge envelope version — not ours</span>
+  "id": "9f8e7d6c-...",
+  "detail-type": "OrderCreated",
+  "source": "sample.orders",
+  "account": "123456789012",
+  "time": "2026-08-17T12:00:00Z",
+  "region": "us-east-1",
+  "detail": {
+    "version": "1.0",          <span style="color:var(--text-muted)">// OUR business contract version</span>
+    "orderId": "b0e5b1d2-...",
+    "customerId": "customer-123",
+    "customerEmail": "demo@example.com",
+    "total": 50,
+    "currency": "USD",
+    "items": [
+      { "productId": "product-101", "quantity": 2, "unitPrice": 25 }
+    ],
+    "createdAt": "2026-08-17T12:00:00Z"
+  }
+}</code></pre>
+
+        <table>
+          <thead><tr><th>Field</th><th>Lives in</th><th>Meaning</th></tr></thead>
+          <tbody>
+            <tr><td><code>id</code>, <code>source</code>, <code>detail-type</code>, <code>time</code></td><td>Envelope</td><td>Set by EventBridge / the PutEvents call</td></tr>
+            <tr><td><code>detail.version</code></td><td>Business detail</td><td>Our schema version — defined in <code>src/shared/events.ts</code></td></tr>
+            <tr><td>everything else under <code>detail</code></td><td>Business detail</td><td>The <code>OrderCreatedV1</code> contract</td></tr>
+          </tbody>
+        </table>
+
+        <p>The full contract is written down as JSON Schema at <code>schemas/order-created-v1.json</code>.</p>
+      </div>
+    </section>
+
+    <section id="lifecycle">
+      <div class="wrap">
+        <h2><span class="kicker">04 · Lifecycle</span>What happens after you call the API</h2>
+        <ol>
+          <li>Client calls <code>POST /orders</code>.</li>
+          <li>API Gateway invokes the Order Producer Lambda.</li>
+          <li>Producer validates the request and computes <code>orderId</code> and <code>total</code>.</li>
+          <li>Producer constructs an <code>OrderCreatedV1</code> detail object.</li>
+          <li>Producer calls EventBridge <code>PutEvents</code> against the custom bus.</li>
+          <li>API returns <code>202 Accepted</code> — publishing succeeded, nothing downstream has necessarily run yet.</li>
+          <li>EventBridge evaluates all four rules on the bus, independently.</li>
+          <li>Matching rules deliver to their targets: Inventory, Notification, Audit, and (conditionally) the high-value queue.</li>
+          <li>Each target succeeds or fails on its own — no target's outcome affects another's.</li>
+        </ol>
+        <p class="note">
+          EventBridge is a router, not a work queue. It doesn't guarantee
+          delivery order across targets, and it doesn't roll anything back if
+          one target fails.
+        </p>
+      </div>
+    </section>
+
+    <section id="bus">
+      <div class="wrap">
+        <h2><span class="kicker">05 · Custom event bus</span>Why not the default bus?</h2>
+        <p class="section-intro">
+          This stack creates its own <code>EventBus</code> instead of publishing
+          to the account's default bus. A custom bus gives you:
+        </p>
+        <ul>
+          <li><strong>Application boundary</strong> — this domain's rules live on this domain's bus.</li>
+          <li><strong>Clearer ownership</strong> — every rule here belongs to the orders system.</li>
+          <li><strong>Easier IAM scoping</strong> — <code>PutEvents</code> is granted on this bus's ARN, not the whole account.</li>
+          <li><strong>Separation from AWS service events</strong> — the default bus also carries AWS service state-change events.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="filtering">
+      <div class="wrap">
+        <h2><span class="kicker">06 · Rules and filtering</span>How EventBridge decides who gets an event</h2>
+        <p class="section-intro">
+          Every rule evaluates the event independently against its own
+          <code>eventPattern</code>. The baseline pattern used by the
+          Inventory, Notification, and Audit rules:
+        </p>
+        <pre><code>{
+  "source": ["sample.orders"],
+  "detail-type": ["OrderCreated"]
+}</code></pre>
+
+        <p>The fourth rule adds a numeric content filter on <code>detail.total</code>:</p>
+        <pre><code>{
+  "source": ["sample.orders"],
+  "detail-type": ["OrderCreated"],
+  "detail": {
+    "total": [{ "numeric": [">=", 100] }]
+  }
+}</code></pre>
+
+        <div class="diagram">OrderCreated
+source = sample.orders, total = 150
+        |
+        v
+  EventBridge rules
+        |
+        +-- order-created-to-inventory      match
+        +-- order-created-to-notification   match
+        +-- order-created-to-audit          match
+        +-- high-value-order-created        match (total &gt;= 100)</div>
+
+        <p class="note">
+          Notice what's <em>not</em> here: there is no
+          <code>if (order.total &gt;= 100)</code> anywhere in the producer's
+          code. The routing decision belongs entirely to the EventBridge rule.
+        </p>
+      </div>
+    </section>
+
+    <section id="consumers">
+      <div class="wrap">
+        <h2><span class="kicker">07 · Multiple consumers</span>Adding a consumer doesn't touch the producer</h2>
+        <p class="section-intro">Today's fan-out:</p>
+        <div class="diagram">Order API
+    |
+    v
+EventBridge
+    |
+    +-- Inventory
+    +-- Notification
+    +-- Audit</div>
+        <p>If a new requirement shows up — say, a fraud-analytics consumer — you add a rule:</p>
+        <div class="diagram">Order API
+    |
+    v
+EventBridge
+    |
+    +-- Inventory
+    +-- Notification
+    +-- Audit
+    +-- Analytics   <span style="color:var(--success)">← new, no producer change</span></div>
+        <p>
+          The producer's Lambda code, its IAM role, and its deployment are
+          completely unaffected. This is loose coupling in practice, not just
+          as a slogan.
+        </p>
+      </div>
+    </section>
+
+    <section id="failure">
+      <div class="wrap">
+        <h2><span class="kicker">08 · Failure isolation</span>One consumer failing doesn't touch the others</h2>
+        <p class="section-intro">
+          Submit an order with <code>"simulateFailure": "inventory"</code> and
+          watch what happens:
+        </p>
+        <div class="diagram">             OrderCreated
+                  |
+        +---------+---------+---------+
+        |         |         |         |
+        v         v         v         v
+   Inventory   Notify     Audit   High-Value
+     FAIL        OK         OK      OK / n-a
+        |
+      retry x2
+        |
+     exhausted
+        |
+        v
+  Inventory Target DLQ</div>
+        <p class="note">
+          Notification and Audit are not affected by Inventory's failure —
+          each target's delivery is independent. One consumer failing does
+          not roll back, block, or retry the others.
+        </p>
+      </div>
+    </section>
+
+    <section id="retries">
+      <div class="wrap">
+        <h2><span class="kicker">09 · Retries and target DLQs</span>What actually happens on failure</h2>
+        <div class="diagram">Event
+  |
+  v
+Target invocation
+  |
+  X failure
+  |
+  v
+EventBridge retry (up to 2 attempts, within 30 minutes)
+  |
+  X failure
+  |
+  v
+Retry exhausted
+  |
+  v
+Target DLQ</div>
+        <p>
+          This stack configures <code>maximumRetryAttempts: 2</code> and
+          <code>maximumEventAge: 30 minutes</code> on the Inventory and
+          Notification Lambda targets — demo-friendly values, not the AWS
+          default (185 attempts over 24 hours).
+        </p>
+        <div class="note warn">
+          This is an <strong>EventBridge target DLQ</strong>, not an SQS
+          consumer/worker DLQ. There's no visibility timeout and no redrive
+          policy involved — it's EventBridge's own delivery-retry mechanism
+          for a specific rule target. See <code>docs/architecture.md</code>
+          for the full distinction.
+        </div>
+      </div>
+    </section>
+
+    <section id="schemas">
+      <div class="wrap">
+        <h2><span class="kicker">10 · Event schemas</span>Documenting the contract</h2>
+        <p class="section-intro">
+          <code>schemas/order-created-v1.json</code> is a JSON Schema
+          (draft 2020-12) describing the <code>OrderCreated</code> detail
+          payload — the same shape as <code>OrderCreatedV1</code> in
+          <code>src/shared/events.ts</code>. It documents the producer/consumer
+          agreement and is a natural basis for future validation or
+          code-generation tooling.
+        </p>
+        <p>
+          This project does <strong>not</strong> provision an AWS EventBridge
+          Schema Registry resource. In production, EventBridge can discover
+          schemas from live traffic on a bus or accept explicitly registered
+          ones — a reasonable next step, deliberately left out here to keep
+          the sample's infrastructure easy to read end to end.
+        </p>
+      </div>
+    </section>
+
+    <section id="versioning">
+      <div class="wrap">
+        <h2><span class="kicker">11 · Event versioning</span>How <code>OrderCreated</code> can evolve</h2>
+        <div class="diagram">OrderCreated v1.0
+    +-- orderId
+    +-- customerId
+    +-- total
+    +-- items</div>
+        <p>Additive evolution — still v1.0, non-breaking:</p>
+        <div class="diagram">OrderCreated v1.0
+    +-- orderId
+    +-- customerId
+    +-- total
+    +-- items
+    +-- salesChannel   <span style="color:var(--success)">← new, optional field</span></div>
+        <p>
+          Consumers that don't read <code>salesChannel</code> are unaffected.
+          A genuinely breaking change — repurposing a field's meaning, or
+          removing one — is what would justify bumping to <code>"2.0"</code>,
+          potentially as a new <code>detail-type</code> so old and new
+          consumers can coexist during migration. This project doesn't build
+          a migration framework; it just follows the principle.
+        </p>
+      </div>
+    </section>
+
+    <section id="compare">
+      <div class="wrap">
+        <h2><span class="kicker">12 · Comparisons</span>EventBridge vs. direct invocation vs. SQS</h2>
+
+        <h3>EventBridge vs. direct Lambda invocation</h3>
+        <div class="compare">
+          <div class="panel">
+            <h4>Direct invocation</h4>
+            <ul>
+              <li>Simple, explicit, low conceptual overhead</li>
+              <li>Good for tightly coordinated operations</li>
+              <li>Producer must know every consumer</li>
+              <li>Adding a consumer changes producer code</li>
+            </ul>
+          </div>
+          <div class="panel">
+            <h4>EventBridge</h4>
+            <ul>
+              <li>Loose coupling, independent consumers</li>
+              <li>Rule-based filtering, easy fan-out</li>
+              <li>Eventual consistency; harder end-to-end tracing</li>
+              <li>More infrastructure to reason about</li>
+            </ul>
+          </div>
+        </div>
+
+        <h3>EventBridge vs. SQS</h3>
+        <div class="compare">
+          <div class="panel">
+            <h4>SQS — "who should process this?"</h4>
+            <div class="diagram" style="margin:0 0 10px">Producer
+   |
+   v
+ Queue
+   |
+   v
+Worker</div>
+            <ul>
+              <li>Work queues, buffering, backpressure</li>
+              <li>Controlled, durable consumption by one worker pool</li>
+            </ul>
+          </div>
+          <div class="panel">
+            <h4>EventBridge — "who's interested in this?"</h4>
+            <div class="diagram" style="margin:0 0 10px">Producer
+   |
+   v
+Event Bus
+   |
+   +-- Consumer A
+   +-- Consumer B
+   +-- Consumer C</div>
+            <ul>
+              <li>Routing, fan-out, content-based filtering</li>
+              <li>Loose coupling between publishers and subscribers</li>
+            </ul>
+          </div>
+        </div>
+        <p class="note">
+          They're complementary, not competing — this project proves it by
+          using <code>EventBridge → SQS</code> for the audit queue. EventBridge
+          decides <em>who</em> gets a copy; SQS durably holds it for whoever
+          eventually consumes it.
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Concern</th><th>Direct Lambda</th><th>SQS</th><th>EventBridge</th></tr></thead>
+            <tbody>
+              <tr><td>Coupling</td><td>Higher</td><td>Moderate</td><td>Low</td></tr>
+              <tr><td>Fan-out</td><td>Manual</td><td>Not primary use</td><td>Native</td></tr>
+              <tr><td>Buffering</td><td>No</td><td>Strong</td><td>Not a worker queue</td></tr>
+              <tr><td>Filtering</td><td>Application code</td><td>Limited / consumer-side</td><td>Rich event patterns</td></tr>
+              <tr><td>Routing</td><td>Application code</td><td>Queue-oriented</td><td>Rule-driven</td></tr>
+              <tr><td>Primary pattern</td><td>RPC / function call</td><td>Work queue</td><td>Event bus</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="resources">
+      <div class="wrap">
+        <h2><span class="kicker">13 · Resources created</span>What <code>cdk deploy</code> actually provisions</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Resource</th><th>Purpose</th></tr></thead>
+            <tbody>
+              <tr><td>API Gateway REST API</td><td><code>POST /orders</code> public endpoint</td></tr>
+              <tr><td>Order Producer Lambda</td><td>Validates request, publishes <code>OrderCreated</code></td></tr>
+              <tr><td>Custom EventBridge bus</td><td>Routes events for this application only</td></tr>
+              <tr><td>4 EventBridge rules</td><td>Inventory, Notification, Audit, high-value filter</td></tr>
+              <tr><td>Inventory Lambda</td><td>Simulates reserving inventory</td></tr>
+              <tr><td>Notification Lambda</td><td>Simulates sending a confirmation</td></tr>
+              <tr><td>Audit SQS queue</td><td>Durable copy of every <code>OrderCreated</code> event</td></tr>
+              <tr><td>High-value orders SQS queue</td><td>Educational content-filtering demo target</td></tr>
+              <tr><td>Inventory / Notification target DLQs</td><td>Capture undeliverable events after retries</td></tr>
+              <tr><td>CloudWatch log groups</td><td>Structured logs, 1-week retention, per Lambda</td></tr>
+              <tr><td>3 CloudWatch alarms</td><td>Both target DLQs &gt; 0 messages, producer errors &gt; 0</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="try-it">
+      <div class="wrap">
+        <h2><span class="kicker">14 · Try it yourself</span>Deploy and submit an order</h2>
+        <pre><code>npm install
+npm run build
+npm test
+npx cdk synth
+npx cdk deploy</code></pre>
+
+        <p>Normal order:</p>
+        <pre><code>curl -X POST "$API_URL/orders" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "customerId": "customer-123",
+    "customerEmail": "demo@example.com",
+    "items": [
+      { "productId": "product-101", "quantity": 2, "unitPrice": 25 }
+    ]
+  }'</code></pre>
+
+        <p>Deliberately fail the Inventory consumer:</p>
+        <pre><code>curl -X POST "$API_URL/orders" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "customerId": "customer-123",
+    "customerEmail": "demo@example.com",
+    "items": [
+      { "productId": "product-101", "quantity": 2, "unitPrice": 25 }
+    ],
+    "simulateFailure": "inventory"
+  }'</code></pre>
+
+        <p>
+          Then watch the Inventory Lambda's CloudWatch logs and its target
+          DLQ. Full walkthrough, including a high-value order example and
+          teardown, is in the README.
+        </p>
+      </div>
+    </section>
+
+    <section id="production">
+      <div class="wrap">
+        <h2><span class="kicker">15 · Production considerations</span>What this sample deliberately leaves out</h2>
+        <p class="section-intro">This is a teaching sample, not a production system. Notably absent:</p>
+        <ul>
+          <li>API authentication/authorization and rate limiting</li>
+          <li>Real inventory state, real notification delivery, real order persistence</li>
+          <li>Schema validation library and formal schema governance</li>
+          <li>Idempotent consumers for at-least-once delivery</li>
+          <li>Correlation IDs / distributed tracing across the fan-out</li>
+          <li>Alarms wired to an actual paging/notification path</li>
+          <li>EventBridge Archive/replay, cross-account buses, environment isolation</li>
+        </ul>
+        <p>See <code>docs/security.md</code> and the README for the full list and rationale.</p>
+      </div>
+    </section>
+
+    <section id="docs">
+      <div class="wrap">
+        <h2><span class="kicker">16 · Documentation</span>Go deeper</h2>
+        <div class="doc-links">
+          <a href="../README.md">
+            <span class="label">README</span>
+            <span class="path">/README.md</span>
+          </a>
+          <a href="../docs/architecture.md">
+            <span class="label">Architecture</span>
+            <span class="path">/docs/architecture.md</span>
+          </a>
+          <a href="../docs/security.md">
+            <span class="label">Security</span>
+            <span class="path">/docs/security.md</span>
+          </a>
+          <a href="../docs/cost-considerations.md">
+            <span class="label">Cost considerations</span>
+            <span class="path">/docs/cost-considerations.md</span>
+          </a>
+          <a href="../docs/troubleshooting.md">
+            <span class="label">Troubleshooting</span>
+            <span class="path">/docs/troubleshooting.md</span>
+          </a>
+          <a href="../schemas/order-created-v1.json">
+            <span class="label">Event schema (JSON Schema)</span>
+            <span class="path">/schemas/order-created-v1.json</span>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      aws-cdk-event-driven-orders — an educational sample. Not intended for production use as-is.
+    </div>
+  </footer>
+
+</body>
+</html>

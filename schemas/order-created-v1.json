@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.com/schemas/order-created-v1.json",
+  "title": "OrderCreatedV1",
+  "description": "Business event detail (the EventBridge 'Detail' payload) for the OrderCreated domain event, source 'sample.orders', detail-type 'OrderCreated'. This describes the payload INSIDE the EventBridge envelope, not the envelope itself.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "orderId",
+    "customerId",
+    "customerEmail",
+    "total",
+    "currency",
+    "items",
+    "createdAt"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "1.0",
+      "description": "Version of THIS business event contract. Independent from the EventBridge envelope's own 'version' field. Consumers should check this before assuming a field's meaning."
+    },
+    "orderId": {
+      "type": "string",
+      "description": "Server-generated unique identifier for the order. Not supplied by the client."
+    },
+    "customerId": {
+      "type": "string",
+      "description": "Opaque identifier for the customer who placed the order."
+    },
+    "customerEmail": {
+      "type": "string",
+      "format": "email",
+      "description": "Email address used by downstream consumers such as Notification. Treat as PII; see docs/security.md."
+    },
+    "total": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Sum of quantity * unitPrice across all items, in the given currency."
+    },
+    "currency": {
+      "type": "string",
+      "description": "ISO 4217 currency code for 'total'. This sample always uses \"USD\"."
+    },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Line items included in the order.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["productId", "quantity", "unitPrice"],
+        "properties": {
+          "productId": { "type": "string" },
+          "quantity": { "type": "number", "exclusiveMinimum": 0 },
+          "unitPrice": { "type": "number", "minimum": 0 }
+        }
+      }
+    },
+    "createdAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO 8601 timestamp assigned by the producer when the order was accepted."
+    },
+    "simulateFailure": {
+      "type": "string",
+      "enum": ["inventory", "notification"],
+      "description": "DEMO ONLY. Instructs a specific consumer to throw, so readers can observe EventBridge retry/DLQ behavior. Not a recommended production field — see docs/architecture.md."
+    }
+  }
+}
